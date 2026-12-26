@@ -930,6 +930,7 @@
     .backup-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
     .backup-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
   </style>
+  <link rel="stylesheet" href="/library.css">
 </head>
 <body>
 
@@ -941,6 +942,7 @@
 
     <div class="pill-group">
       <button class="pill" id="btn-theme" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
+      <button class="pill" id="btn-open-library" title="Movies and shows you track">Library</button>
       <button class="pill" id="btn-open-filters">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
         Filters <span class="badge" id="filter-badge">0</span>
@@ -1405,7 +1407,38 @@
         }
       }
     }
-    return parsed;
+    return assignStableIds(parsed, playlistId);
+  }
+
+  // Channel ids come from the channel itself, so a re-synced playlist keeps favorites.
+  function assignStableIds(channels, playlistId) {
+    const seen = new Map();
+    channels.forEach(ch => {
+      const s = `${ch.rawTitle || ch.title}|${String(ch.url).split('#')[0]}`;
+      let h = 2166136261;
+      for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+      const base = `${playlistId}_h${(h >>> 0).toString(36)}`;
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      ch.id = n > 1 ? `${base}-${n}` : base;
+    });
+    return channels;
+  }
+
+  // Moves playlists saved with position-based ids, and anything pointing at them.
+  async function migrateChannelIds(stored) {
+    for (const pl of stored) {
+      const prefix = `${pl.id}_`;
+      const old = (pl.channels || []).map(c => c.id);
+      if (!old.some(id => id.startsWith(prefix) && /^\d+$/.test(id.slice(prefix.length)))) continue;
+      assignStableIds(pl.channels, pl.id);
+      pl.channels.forEach((ch, i) => {
+        if (favorites.delete(old[i])) favorites.add(ch.id);
+        if (LS.get('aether_last', '') === old[i]) LS.set('aether_last', ch.id);
+      });
+      localStorage.setItem('aether_favorites', JSON.stringify([...favorites]));
+      await savePlaylistToDB(pl);
+    }
   }
 
   // ---------- 5. State ----------
@@ -1445,6 +1478,7 @@
       await savePlaylistToDB(starter);
       playlists = [starter];
     } else {
+      await migrateChannelIds(stored);
       playlists = stored;
     }
     rebuildChannelList();
@@ -1910,7 +1944,21 @@
         if (onStatus) onStatus('playing');
         safePlay(videoEl);
       });
-      hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal && onStatus) onStatus('error'); });
+      let networkRetries = 0, mediaRetries = 0;
+      hls.on(Hls.Events.FRAG_BUFFERED, () => { networkRetries = 0; mediaRetries = 0; });
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2) {
+          const noManifest = !hls.levels || !hls.levels.length;
+          setTimeout(() => {
+            if (!hls.media) return;   // destroyed meanwhile
+            if (noManifest) hls.loadSource(url); else hls.startLoad();
+          }, 1000 * ++networkRetries);
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries++;
+          hls.recoverMediaError();
+        } else if (onStatus) onStatus('error');
+      });
       return hls;
     }
     videoEl.src = url;
@@ -2205,13 +2253,29 @@
     updateTheaterVolumeUI();
     setBtn(playPauseBtn, 'pause', 'Pause');
 
-    theaterHls = attachStreamToVideo(theaterVideo, (currentSource || currentChannel).url, theaterHls, st => {
+    playInTheater(currentChannel, currentSource || currentChannel, new Set([currentChannel.id, (currentSource || currentChannel).id]));
+    triggerOsdActivity();
+  }
+
+  function playInTheater(ch, src, tried) {
+    theaterHls = attachStreamToVideo(theaterVideo, src.url, theaterHls, st => {
+      if (!theaterModal.classList.contains('active') || currentChannel !== ch) return;
       if (st === 'playing' && theaterHls) {
         populateTheaterQualities(theaterHls);
         populateTheaterAudioTracks(theaterHls);
+      } else if (st === 'error') {
+        const nxt = nextAlt(ch, tried);
+        if (nxt) {
+          tried.add(nxt.id);
+          currentSource = nxt;
+          $('osd-sub').textContent = 'Stream failed, trying a backup…';
+          playInTheater(ch, nxt, tried);
+        } else {
+          $('osd-sub').textContent = 'Stream unavailable. Press Next to skip.';
+        }
+        triggerOsdActivity();
       }
     });
-    triggerOsdActivity();
   }
 
   function closeTheaterPlayer() {
@@ -2851,5 +2915,6 @@
     if (startCh) { playChannelInHero(startCh); scrollToCurrent(false); }
   });
 </script>
+  <script src="/library.js"></script>
 </body>
 </html>
