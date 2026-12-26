@@ -1,3 +1,5 @@
+import { handleLibrary } from "./library.js";
+
 const MAX_PLAYLIST_BYTES = 15 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const ALLOWED_PORTS = new Set(["", "80", "443"]);
@@ -125,6 +127,10 @@ export default {
 
     if (url.pathname === "/api/health") {
       return json({ ok: true, service: "tvos-media-hub" });
+    }
+
+    if (url.pathname === "/api/library" || url.pathname.startsWith("/api/tmdb/")) {
+      return handleLibrary(request, env);
     }
 
     if (url.pathname === "/api/playlist") {

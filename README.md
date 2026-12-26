@@ -42,6 +42,19 @@ Wrangler will upload the static frontend and Worker. The deployed URL is printed
 - Some providers block server-side requests, require browser/session headers, or return non-M3U content; those sources may not import.
 - Only use streams and playlists you are authorized to access.
 
+## Library (movies and shows)
+
+Tracks a watchlist, what you are watching and what you have watched, stored in Cloudflare D1 so it follows you across devices. Deploying with Wrangler 4.45 or newer creates the database automatically.
+
+Set two secrets once. Use a long passcode: this is its only protection.
+
+```bash
+npx wrangler secret put LIBRARY_PASSCODE
+npx wrangler secret put TMDB_TOKEN   # from themoviedb.org > Settings > API
+```
+
+For local development put the same two names in a `.dev.vars` file. Without `TMDB_TOKEN` you can still add titles by name.
+
 ## Project files
 
 - `public/index.html` — app frontend
